@@ -1,3 +1,5 @@
+<img src="docs/images/icon.png" width="128" alt="StorageTree icon: an orange tree growing from a storage drive">
+
 # StorageTree
 
 **See what is filling up your Mac.** StorageTree scans your startup disk, sorts every byte into plain categories, and lets you click down to the exact folder or file, as a circle or as bars. It is read-only, has no dependencies, and nothing leaves your Mac.
