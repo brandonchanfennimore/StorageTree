@@ -1,4 +1,4 @@
-// StorageTree: scan this Mac and browse disk usage as a circular chart.
+// StorageTree: scan this Mac and browse disk usage as a circle or as bars.
 //
 // Build:       ./build.sh
 // Self-check:  ~/Applications/StorageTree.app/Contents/MacOS/StorageTree --test
@@ -402,9 +402,9 @@ struct Slice {
     let name: String, size: Int64, color: NSColor, opens: Bool, labelColor: NSColor
 }
 
-/// The ring. It redraws only when the pointer moves onto a different slice.
-final class RingView: NSView {
-    var slices: [Slice] = [], total: Int64 = 0, title = "", canGoBack = false
+/// The chart, as a circle or as bars. It redraws only when the pointer moves onto a different slice.
+final class ChartView: NSView {
+    var slices: [Slice] = [], total: Int64 = 0, title = "", canGoBack = false, bars = false
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var onHover: (Int?) -> Void = { _ in }, onOpen: (Int) -> Void = { _ in }, onBack: () -> Void = {}
     override var isFlipped: Bool { true }
@@ -412,14 +412,22 @@ final class RingView: NSView {
     private var radius: CGFloat { min(bounds.width, bounds.height) / 2 - 4 }
     private var hole: CGFloat { radius * 0.575 }
 
+    // Bars: a heading, then one row per slice with its name above its bar.
+    private let heading: CGFloat = 64
+    private var rowHeight: CGFloat { min(46, (bounds.height - heading) / CGFloat(max(slices.count, 1))) }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self))
     }
 
-    private func polar(_ event: NSEvent) -> (slice: Int?, inHole: Bool) {
-        let p = convert(event.locationInWindow, from: nil)
+    private func hit(_ event: NSEvent) -> (slice: Int?, inHole: Bool) { hit(convert(event.locationInWindow, from: nil)) }
+    func hit(_ p: NSPoint) -> (slice: Int?, inHole: Bool) {
+        if bars {
+            let row = Int(((p.y - heading) / rowHeight).rounded(.down))
+            return (bounds.contains(p) && slices.indices.contains(row) ? row : nil, false)
+        }
         let x = p.x - bounds.midX, y = p.y - bounds.midY, d = hypot(x, y)
         guard d > hole && d < radius && total > 0 else { return (nil, d <= hole) }
         var angle = atan2(x, -y) / (2 * .pi)
@@ -432,18 +440,47 @@ final class RingView: NSView {
         return (nil, false)
     }
     override func mouseMoved(with event: NSEvent) {
-        let at = polar(event)
+        let at = hit(event)
         let clickable = at.slice.map { slices[$0].opens } ?? (at.inHole && canGoBack)
         (clickable ? NSCursor.pointingHand : .arrow).set()
         if at.slice != hover { onHover(at.slice) }
     }
     override func mouseExited(with event: NSEvent) { NSCursor.arrow.set(); onHover(nil) }
     override func mouseUp(with event: NSEvent) {
-        let at = polar(event)
+        let at = hit(event)
         if let i = at.slice { if slices[i].opens { onOpen(i) } } else if at.inHole && canGoBack { onBack() }
     }
 
-    override func draw(_ dirty: NSRect) {
+    override func draw(_ dirty: NSRect) { if bars { drawBars() } else { drawCircle() } }
+
+    private func drawBars() {
+        let w = bounds.width, valueWidth: CGFloat = 80, thick = min(16, rowHeight - 20)
+        (sizeText(total) as NSString).draw(in: NSRect(x: 0, y: 0, width: w, height: 36), withAttributes: style(28, .labelColor, bold: true))
+        (title as NSString).draw(in: NSRect(x: 0, y: 36, width: w, height: 18), withAttributes: style(13, .secondaryLabelColor))
+        let largest = Double(max(slices.map(\.size).max() ?? 0, 1))
+        for (i, s) in slices.enumerated() {
+            let y = heading + CGFloat(i) * rowHeight, length = max(2, (w - valueWidth) * Double(s.size) / largest)
+            (s.name as NSString).draw(in: NSRect(x: 0, y: y, width: w - 60, height: 17), withAttributes: style(13, .labelColor))
+            if hover == i {
+                (percentText(s.size, total) as NSString).draw(in: NSRect(x: w - 60, y: y, width: 60, height: 17),
+                                                              withAttributes: style(13, .secondaryLabelColor, align: .right))
+            }
+            s.color.withAlphaComponent(hover == nil || hover == i ? 1 : 0.35).setFill()
+            // Rounded at the end, square at the baseline.
+            let bar = NSRect(x: 0, y: y + 18, width: length, height: thick), r = min(4, length / 2, thick / 2)
+            let shape = NSBezierPath()
+            shape.move(to: bar.origin)
+            shape.appendArc(from: NSPoint(x: bar.maxX, y: bar.minY), to: NSPoint(x: bar.maxX, y: bar.maxY), radius: r)
+            shape.appendArc(from: NSPoint(x: bar.maxX, y: bar.maxY), to: NSPoint(x: bar.minX, y: bar.maxY), radius: r)
+            shape.line(to: NSPoint(x: bar.minX, y: bar.maxY))
+            shape.close()
+            shape.fill()
+            (sizeText(s.size) as NSString).draw(in: NSRect(x: length + 8, y: bar.midY - 8, width: valueWidth - 8, height: 16),
+                                                withAttributes: style(12, .secondaryLabelColor))
+        }
+    }
+
+    private func drawCircle() {
         let c = NSPoint(x: bounds.midX, y: bounds.midY), mid = (radius + hole) / 2
         if total == 0 {
             let ring = NSBezierPath(ovalIn: NSRect(x: c.x - mid, y: c.y - mid, width: mid * 2, height: mid * 2))
@@ -548,8 +585,9 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         let node: Node, name: String, skip: Int
     }
     var window: NSWindow!
-    let root = RootView(), ring = RingView(), list = ListView(), scroll = NSScrollView(), crumbs = NSPathControl()
+    let root = RootView(), chart = ChartView(), list = ListView(), scroll = NSScrollView(), crumbs = NSPathControl()
     let status = NSTextField(labelWithString: ""), detail = NSTextField(wrappingLabelWithString: ""), bar = NSProgressIndicator()
+    lazy var mode = NSSegmentedControl(labels: ["Circle", "Bars"], trackingMode: .selectOne, target: self, action: #selector(pickMode))
     lazy var back = NSButton(title: "Back", target: self, action: #selector(goBack))
     lazy var rescan = NSButton(title: "Scan Again", target: self, action: #selector(startScan))
     lazy var deniedButton = NSButton(title: "", target: self, action: #selector(showDenied))
@@ -563,7 +601,7 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
-        for v in [ring, scroll, crumbs, status, detail, bar, back, rescan, deniedButton, help, allow, start] as [NSView] { root.addSubview(v) }
+        for v in [chart, scroll, crumbs, status, detail, bar, mode, back, rescan, deniedButton, help, allow, start] as [NSView] { root.addSubview(v) }
         let column = NSTableColumn()
         column.resizingMask = .autoresizingMask
         list.addTableColumn(column)
@@ -584,11 +622,13 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         scroll.documentView = list
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
-        ring.onHover = { [unowned self] i in highlight(row: i.flatMap { $0 < colored ? $0 : nil }, slice: i) }
-        ring.onOpen = { [unowned self] i in i < colored ? open(row: i) : openRest() }
-        ring.onBack = { [unowned self] in goBack() }
-        ring.setAccessibilityElement(true)
-        ring.setAccessibilityRole(.image)
+        chart.onHover = { [unowned self] i in highlight(row: i.flatMap { $0 < colored ? $0 : nil }, slice: i) }
+        chart.onOpen = { [unowned self] i in i < colored ? open(row: i) : openRest() }
+        chart.onBack = { [unowned self] in goBack() }
+        chart.setAccessibilityElement(true)
+        chart.setAccessibilityRole(.image)
+        mode.setAccessibilityLabel("Chart type")
+        setBars(UserDefaults.standard.bool(forKey: "bars"))
         crumbs.isEditable = false
         crumbs.refusesFirstResponder = true
         crumbs.target = self
@@ -632,12 +672,14 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         menu("StorageTree", [("About StorageTree", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
                                 ("Hide StorageTree", #selector(NSApplication.hide(_:)), "h"),
                                 ("Quit StorageTree", #selector(NSApplication.terminate(_:)), "q")])
-        menu("View", [("Back", #selector(goBack), "["), ("Scan Again", #selector(startScan), "r")])
+        menu("View", [("Circle", #selector(showCircle), "1"), ("Bars", #selector(showBars), "2"),
+                      ("Back", #selector(goBack), "["), ("Scan Again", #selector(startScan), "r")])
         menu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Close", #selector(NSWindow.performClose(_:)), "w")])
         NSApp.mainMenu = bar
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        switch item.action {
+        item.state = item.action == (chart.bars ? #selector(showBars) : #selector(showCircle)) ? .on : .off
+        return switch item.action {
         case #selector(goBack): trail.count > 1
         case #selector(startScan): !scanning
         case #selector(revealRow), #selector(copyRow): clickedPath != nil
@@ -649,9 +691,10 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         let w = size.width, h = size.height, pad: CGFloat = 20
         back.frame = NSRect(x: pad, y: 14, width: 70, height: 28)
         rescan.frame = NSRect(x: w - pad - 110, y: 14, width: 110, height: 28)
-        crumbs.frame = NSRect(x: 100, y: 16, width: w - 100 - 150, height: 24)
+        crumbs.frame = NSRect(x: 100, y: 16, width: w - 100 - 300, height: 24)
+        mode.frame = NSRect(x: w - pad - 110 - 150, y: 16, width: 140, height: 24)
         let side = min(480, w * 0.42), body = h - 56 - 52
-        ring.frame = NSRect(x: pad, y: 56, width: side, height: min(side, body))
+        chart.frame = NSRect(x: pad, y: 56, width: side, height: chart.bars ? body : min(side, body))
         scroll.frame = NSRect(x: pad + side + 24, y: 56, width: w - side - 24 - pad * 2, height: body)
         help.frame = NSRect(x: pad, y: h - 40, width: 190, height: 28)
         deniedButton.frame = NSRect(x: pad + 200, y: h - 40, width: 260, height: 28)
@@ -663,9 +706,21 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         start.frame = NSRect(x: w / 2 + 55, y: mid + 96, width: 150, height: 28)
     }
 
+    func setBars(_ on: Bool) {
+        chart.bars = on
+        chart.hover = nil
+        chart.needsDisplay = true
+        mode.selectedSegment = on ? 1 : 0
+        UserDefaults.standard.set(on, forKey: "bars")
+        arrange(root.bounds.size)
+    }
+    @objc func pickMode() { setBars(mode.selectedSegment == 1) }
+    @objc func showCircle() { setBars(false) }
+    @objc func showBars() { setBars(true) }
+
     /// Shows the centre message and hides the results.
     func showMessage(_ title: String, _ text: String) {
-        for v in [ring, scroll, crumbs, back, rescan, deniedButton, help, allow, start, bar] as [NSView] { v.isHidden = true }
+        for v in [chart, scroll, crumbs, mode, back, rescan, deniedButton, help, allow, start, bar] as [NSView] { v.isHidden = true }
         status.isHidden = false
         detail.isHidden = false
         status.stringValue = title
@@ -714,7 +769,7 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
         scanning = false
         (self.tree, self.groups) = (tree, groups)
         for v in [status, detail, bar] as [NSView] { v.isHidden = true }
-        for v in [ring, scroll, crumbs, back, rescan, help] as [NSView] { v.isHidden = false }
+        for v in [chart, scroll, crumbs, mode, back, rescan, help] as [NSView] { v.isHidden = false }
         deniedButton.isHidden = tree.denied.isEmpty
         deniedButton.title = "\(tree.denied.count.formatted()) Folders Could Not Be Read"
         go([Place(node: .overview, name: "This Mac", skip: 0)])
@@ -757,10 +812,10 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
             slices.append(Slice(name: "\(rest.count.formatted()) smaller items", size: restSize, color: restColor, opens: true, labelColor: .white))
         }
 
-        (ring.slices, ring.total, ring.title, ring.canGoBack) = (slices, total, here.name, to.count > 1)
-        ring.hover = nil
-        ring.needsDisplay = true
-        ring.setAccessibilityLabel("\(here.name), \(sizeText(total)). The list next to this chart has the same data.")
+        (chart.slices, chart.total, chart.title, chart.canGoBack) = (slices, total, here.name, to.count > 1)
+        chart.hover = nil
+        chart.needsDisplay = true
+        chart.setAccessibilityLabel("\(here.name), \(sizeText(total)). The list next to this chart has the same data.")
         litRow = nil
         list.reloadData()
         list.deselectAll(nil)
@@ -790,7 +845,7 @@ final class App: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTable
     }
 
     func highlight(row: Int?, slice: Int?) {
-        ring.hover = slice
+        chart.hover = slice
         guard row != litRow else { return }
         for (r, on) in [(litRow, false), (row, true)] {
             if let r, r < list.numberOfRows { (list.view(atColumn: 0, row: r, makeIfNecessary: false) as? RowView)?.lit = on }
@@ -891,6 +946,14 @@ func test() throws {
     check(!t.children(d).contains { $0.name == "ünï" }, "deleted folder still listed")
     check(show(dataVolume + "/Users/me") == "/Users/me" && show(dataVolume + "/System/x") == dataVolume + "/System/x", "display path")
     check(sizeText(999_600) == "1.0 MB" && sizeText(512) == "512 bytes", "size text")
+    let chart = ChartView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+    chart.slices = [3, 1].map { Slice(name: "", size: $0, color: restColor, opens: false, labelColor: .white) }
+    chart.total = 4
+    check(chart.hit(NSPoint(x: 350, y: 200)).slice == 0 && chart.hit(NSPoint(x: 90, y: 90)).slice == 1, "circle hit test")
+    check(chart.hit(NSPoint(x: 200, y: 200)).inHole, "circle hole hit test")
+    chart.bars = true
+    check(chart.hit(NSPoint(x: 5, y: 70)).slice == 0 && chart.hit(NSPoint(x: 5, y: 115)).slice == 1, "bar hit test")
+    check(chart.hit(NSPoint(x: 5, y: 10)).slice == nil && chart.hit(NSPoint(x: 5, y: 300)).slice == nil, "bar hit outside rows")
     print("ok")
 }
 

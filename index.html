@@ -48,6 +48,16 @@ svg text { text-anchor: middle; fill: var(--ink); pointer-events: none; }
 svg .pct { font-size: 13px; font-weight: 600; fill: #fff; }
 svg .big { font-size: 34px; font-weight: 600; }
 svg .small { font-size: 14px; fill: var(--ink-2); }
+.modes { display: flex; margin-left: auto; padding: 2px; border-radius: 8px; background: var(--hover); }
+.modes button { min-height: 32px; padding: 0 16px; border-radius: 6px; color: var(--ink-2); }
+.modes button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.total { font-size: 34px; font-weight: 600; line-height: 1.2; }
+.total + .path { margin-bottom: 12px; }
+.bar { padding: 6px 0; }
+.bar.open { cursor: pointer; }
+.bar .track { display: flex; align-items: center; gap: 8px; margin-top: 2px; padding-right: 80px; }
+.bar .fill { flex: none; min-width: 2px; height: 16px; border-radius: 0 4px 4px 0; }
+.bar small { color: var(--ink-2); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; margin-right: -80px; }
 #ring { transform-origin: center; animation: enter 200ms cubic-bezier(.2, .8, .2, 1); }
 @keyframes enter { from { opacity: 0; transform: scale(.96); } }
 ul { list-style: none; margin: 0; padding: 0; }
@@ -71,14 +81,17 @@ details p { max-width: 72ch; }
   main { padding: 16px; }
   #view { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   #chart { position: static; }
-  .action { min-height: 44px; }
+  .action, .modes button { min-height: 44px; }
+  header { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { #ring { animation: none; } }
 </style>
 </head>
 <body>
 <main>
-  <header><h1>StorageTree</h1><button class="action" id="rescan" hidden>Scan again</button></header>
+  <header><h1>StorageTree</h1>
+    <div class="modes" id="modes" role="group" aria-label="Chart type" hidden><button data-mode="circle">Circle</button><button data-mode="bars">Bars</button></div>
+    <button class="action" id="rescan" hidden>Scan again</button></header>
   <section id="scan" aria-live="off">
     <p id="scanText">Starting the scan</p>
     <progress id="bar"></progress>
@@ -107,6 +120,7 @@ const COLORS = 7, PAGE = 500;
 const nf = new Intl.NumberFormat();
 const ROOT = { id: "", name: "This Mac", path: "/", skip: 0 };
 let request = 0;
+let mode = localStorage.getItem("mode") === "bars" ? "bars" : "circle";
 
 function size(b) {
   const units = ["bytes", "KB", "MB", "GB", "TB"];
@@ -162,7 +176,9 @@ async function render() {
     ? el("span", { textContent: n.name })
     : el("button", { textContent: n.name, onclick: () => go(t.slice(0, i + 1)) })));
   $("where").textContent = here.path;
-  draw(slices, total, here, open, t);
+  for (const b of $("modes").children) b.setAttribute("aria-pressed", b.dataset.mode === mode);
+  (mode === "bars" ? drawBars : drawCircle)(slices, total, here, open, t);
+  $("chart").classList.remove("dim");
   list(items, total, open);
   scrollTo(0, 0);
 }
@@ -174,9 +190,43 @@ function highlight(x) {
   x?.row?.classList.add("on");
 }
 
-function draw(slices, total, here, open, t) {
+// Hover and click, the same for a slice of the circle and for a bar.
+function wire(mark, x, total, open) {
+  mark.onclick = () => open(x);
+  mark.onpointermove = e => {
+    highlight(x);
+    const tip = $("tip");
+    tip.replaceChildren(el("strong", { textContent: size(x.size) }), " " + pct(x.size, total), el("div", { textContent: x.name }), el("div", { className: "path", textContent: x.path }));
+    tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)) + "px";
+    tip.style.top = Math.max(8, Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8)) + "px";
+  };
+  mark.onpointerleave = () => { highlight(); $("tip").hidden = true; };
+  x.slice = mark;
+}
+
+const chartLabel = (here, total) => `${here.name}, ${size(total)}. The list next to this chart has the same data.`;
+
+function drawBars(slices, total, here, open) {
+  const largest = Math.max(1, ...slices.map(x => x.size));
+  const box = el("div", {}, el("div", { className: "total", textContent: size(total) }), el("div", { className: "path", textContent: here.name }));
+  box.setAttribute("role", "img");
+  box.setAttribute("aria-label", chartLabel(here, total));
+  for (const x of slices) {
+    const fill = el("div", { className: "fill" });
+    fill.style.width = x.size / largest * 100 + "%";
+    fill.style.background = x.color;
+    const row = el("div", { className: "bar slice" + (x.dir ? " open" : "") }, el("div", { className: "name", textContent: x.name }),
+      el("div", { className: "track" }, fill, el("small", { textContent: size(x.size) })));
+    wire(row, x, total, open);
+    box.append(row);
+  }
+  $("chart").replaceChildren(box);
+}
+
+function drawCircle(slices, total, here, open, t) {
   const R = 235, r = 135, M = (R + r) / 2, at = (rad, a) => `${rad * Math.sin(a)} ${-rad * Math.cos(a)}`;
-  const s = svg("svg", { viewBox: "-240 -240 480 480", role: "img", "aria-label": `${here.name}, ${size(total)}. The list next to this chart has the same data.` });
+  const s = svg("svg", { viewBox: "-240 -240 480 480", role: "img", "aria-label": chartLabel(here, total) });
   const ring = svg("g", { id: "ring" });
   let a = 0;
   for (const x of slices) {
@@ -184,17 +234,7 @@ function draw(slices, total, here, open, t) {
     const sweep = Math.min(x.size / total * 2 * Math.PI, 2 * Math.PI - .0001), b = a + sweep, big = +(sweep > Math.PI);
     const p = svg("path", { class: "slice" + (x.dir ? " open" : ""), d: `M${at(R, a)}A${R} ${R} 0 ${big} 1 ${at(R, b)}L${at(r, b)}A${r} ${r} 0 ${big} 0 ${at(r, a)}Z` });
     p.style.fill = x.color;
-    p.onclick = () => open(x);
-    p.onpointermove = e => {
-      highlight(x);
-      const tip = $("tip");
-      tip.replaceChildren(el("strong", { textContent: size(x.size) }), " " + pct(x.size, total), el("div", { textContent: x.name }), el("div", { className: "path", textContent: x.path }));
-      tip.hidden = false;
-      tip.style.left = Math.max(8, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)) + "px";
-      tip.style.top = Math.max(8, Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8)) + "px";
-    };
-    p.onpointerleave = () => { highlight(); $("tip").hidden = true; };
-    x.slice = p;
+    wire(p, x, total, open);
     ring.append(p);
     if (sweep > .3) {
       const [tx, ty] = at(M, a + sweep / 2).split(" ");
@@ -215,7 +255,6 @@ function draw(slices, total, here, open, t) {
     s.append(svg("text", { class: "small", y: 62, style: "fill:var(--accent)" }, "Go back"), hole);
   }
   $("chart").replaceChildren(s);
-  $("chart").classList.remove("dim");
 }
 
 function list(items, total, open) {
@@ -248,9 +287,9 @@ async function poll() {
   try { s = await (await fetch("/api/status")).json(); }
   catch { $("scanText").textContent = "Lost contact with storagetree.py. Start it again, then reload this page."; return; }
   $("scan").hidden = s.done && !s.error;
-  $("results").hidden = $("rescan").hidden = !s.done;
+  $("results").hidden = $("rescan").hidden = $("modes").hidden = !s.done;
   if (s.error) {
-    $("results").hidden = true;
+    $("results").hidden = $("modes").hidden = true;
     $("bar").hidden = true;
     $("scanText").textContent = "The scan stopped: " + s.error;
   } else if (!s.done) {
@@ -267,6 +306,7 @@ async function poll() {
   }
 }
 $("rescan").onclick = async () => { await fetch("/api/rescan", { method: "POST" }); history.replaceState(null, "", "/"); poll(); };
+$("modes").onclick = e => { if (e.target.dataset.mode) { localStorage.setItem("mode", mode = e.target.dataset.mode); render(); } };
 addEventListener("hashchange", render);
 poll();
 </script>

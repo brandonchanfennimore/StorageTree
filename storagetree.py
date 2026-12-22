@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""StorageTree: scan this Mac and browse disk usage as a circular chart.
+"""StorageTree: scan this Mac and browse disk usage as a circle or as bars.
 
 Run:        python3 storagetree.py          (opens http://127.0.0.1:8765)
 Self-check: python3 storagetree.py --test
