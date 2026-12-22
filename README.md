@@ -128,6 +128,7 @@ To print the category sizes as text instead of opening a window:
 |---|---|
 | `main.swift` | The Mac app: scanner, categories, both charts and self-check |
 | `build.sh` | Compiles, signs and installs the app |
+| `AppIcon.svg`, `AppIcon.icns` | The app icon: drawing, and the file the app uses |
 | `storagetree.py` | Scanner and local server for the web page |
 | `index.html` | The web page, with both charts |
 | `docs/images/` | Screenshots for this README |
